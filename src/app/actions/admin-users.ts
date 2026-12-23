@@ -3,10 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { db, dbForImports } from "@/lib/db";
 import { requireAdmin, requireSuperAdmin, userScope } from "@/lib/auth";
-import { env } from "@/lib/env";
 import { parseCsv } from "@/lib/csv";
 import { importUsers, type ImportReport } from "@/lib/importers";
-import { protectPassword } from "@/lib/passwords";
+import { startingPassword } from "@/lib/passwords";
+import { unlockAccount } from "@/lib/sign-in-guard";
 import { maskPhone } from "@/lib/log";
 import { securityEvent } from "@/lib/security";
 
@@ -22,16 +22,24 @@ async function ownedUser(userId: string) {
   return { user, admin };
 }
 
-// Admins never see a user's password. A reset puts the user back on the starting password,
-// and they must choose a new one at their next sign-in.
-export async function resetPassword(userId: string) {
+// Admins never see a password the user chose. A reset gives the user a new random starting
+// password, shown to the admin once; it expires after a few days, and the user must choose
+// their own at their next sign-in.
+export async function resetPassword(userId: string): Promise<string> {
   const { user, admin } = await ownedUser(userId);
-  const plain = env.defaultUserPassword;
-  await db.user.update({
-    where: { id: user.id },
-    data: { ...(await protectPassword(plain)), passwordChangedAt: null, failedLogins: 0, lockedUntil: null, sessionVersion: { increment: 1 } },
-  });
-  await securityEvent({ type: "PASSWORD_RESET", success: true, portal: "admin", account: `user:${user.id}`, label: `${user.name} (${maskPhone(user.phone)})`, detail: `Reset to the starting password by ${admin.username}` });
+  const start = await startingPassword();
+  await db.user.update({ where: { id: user.id }, data: { ...start.data, sessionVersion: { increment: 1 } } });
+  await unlockAccount("user", user.id);
+  await securityEvent({ type: "PASSWORD_RESET", success: true, portal: "admin", account: `user:${user.id}`, label: `${user.name} (${maskPhone(user.phone)})`, detail: `New starting password issued by ${admin.username}` });
+  revalidatePath("/admin/users");
+  return start.plain;
+}
+
+/** Clears every wrong-password lock on the account, without changing the password. */
+export async function unlockUser(userId: string) {
+  const { user, admin } = await ownedUser(userId);
+  await unlockAccount("user", user.id);
+  await securityEvent({ type: "ACCOUNT_STATUS", success: true, portal: "admin", account: `user:${user.id}`, label: `${user.name} (${maskPhone(user.phone)})`, detail: `Unlocked by ${admin.username}` });
   revalidatePath("/admin/users");
 }
 
@@ -51,7 +59,7 @@ export async function uploadUsers(_: ImportReport | { error: string } | undefine
   if (!rows.length) return { error: "The file has no rows." };
   const missing = ["district", "block", "role_type", "phone", "name"].filter((c) => !(c in rows[0]));
   if (missing.length) return { error: `Missing column(s): ${missing.join(", ")}.` };
-  const report = await importUsers(dbForImports, rows, env.defaultUserPassword);
+  const report = await importUsers(dbForImports, rows);
   await securityEvent({ type: "USERS_UPLOADED", success: true, portal: "admin", account: `admin:${me.id}`, label: me.username, detail: `${file.name}: ${report.created} created, ${report.updated} updated, ${report.errors.length} errors` });
   revalidatePath("/admin/users");
   return report;

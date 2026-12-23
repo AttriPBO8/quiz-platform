@@ -11,7 +11,7 @@ export function UploadUsers() {
       <summary className="cursor-pointer font-semibold">Add or update users from a CSV file</summary>
       <p className="mt-2 text-sm text-muted">
         Columns: <code>district, block, role_type, phone, name, local_admin, password</code>. The last two are optional.
-        New users without a password get the starting password. A user with the same district, block, role and phone is updated.{" "}
+        New users without a password get their own random starting password, which you download once after the upload. A user with the same district, block, role and phone is updated.{" "}
         <a className="text-primary underline" href="/admin/export/users-template">Download a template</a>.
       </p>
       <form action={action} className="mt-3 flex flex-wrap items-center gap-3">

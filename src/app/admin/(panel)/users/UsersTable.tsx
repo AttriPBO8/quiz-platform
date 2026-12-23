@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { resetPassword, setUserActive } from "@/app/actions/admin-users";
+import { resetPassword, setUserActive, unlockUser } from "@/app/actions/admin-users";
+import { OnePassword } from "@/components/StartingPasswords";
 
-type U = { id: string; name: string; phone: string; role: string; district: string; block: string; localAdmin: string; active: boolean; ownPassword: boolean; locked: boolean };
+type U = { id: string; name: string; phone: string; role: string; district: string; block: string; localAdmin: string; active: boolean; ownPassword: boolean; startingExpired: boolean; locked: boolean };
 
 export function UsersTable({ users, showLocalAdmin }: { users: U[]; showLocalAdmin: boolean }) {
-  const [notice, setNotice] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<Record<string, { text: string; password?: string }>>({});
   const [busy, start] = useTransition();
   const [menu, setMenu] = useState<string | null>(null);
 
@@ -27,8 +28,12 @@ export function UsersTable({ users, showLocalAdmin }: { users: U[]; showLocalAdm
               <td>{u.district}</td><td>{u.block}</td><td>{u.role}</td><td className="font-medium">{u.name}</td><td className="tabular-nums">{u.phone}</td>
               {showLocalAdmin && <td>{u.localAdmin}</td>}
               <td className="whitespace-nowrap">
-                <div>{u.ownPassword ? "Set by user" : "Starting password"}</div>
-                {notice[u.id] && <div className="text-xs text-success" role="status">{notice[u.id]}</div>}
+                <div>{u.ownPassword ? "Set by user" : u.startingExpired ? <span className="text-danger">Starting password expired</span> : "Starting password"}</div>
+                {notice[u.id] && (
+                  <div className="max-w-64 whitespace-normal text-xs text-success" role="status">
+                    {notice[u.id].text} {notice[u.id].password && <OnePassword password={notice[u.id].password!} />}
+                  </div>
+                )}
               </td>
               <td>
                 <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${u.active ? "bg-success-soft text-success" : "bg-danger-soft text-danger"}`}>{u.active ? "Active" : "Inactive"}</span>
@@ -39,8 +44,16 @@ export function UsersTable({ users, showLocalAdmin }: { users: U[]; showLocalAdm
                 {menu === u.id && (
                   <div className="card absolute right-2 z-10 mt-1 w-56 p-1 shadow-lg" role="menu" onMouseLeave={() => setMenu(null)}>
                     <button role="menuitem" className="block w-full rounded px-3 py-2 text-left hover:bg-surface-2" disabled={busy}
-                      onClick={() => start(async () => { await resetPassword(u.id); setNotice((s) => ({ ...s, [u.id]: "Reset. They must set a new one at sign-in." })); setMenu(null); })}>
-                      Reset to starting password
+                      onClick={() => start(async () => {
+                        const password = await resetPassword(u.id);
+                        setNotice((s) => ({ ...s, [u.id]: { text: "New starting password, shown once. They must set their own at sign-in:", password } }));
+                        setMenu(null);
+                      })}>
+                      New starting password
+                    </button>
+                    <button role="menuitem" className="block w-full rounded px-3 py-2 text-left hover:bg-surface-2" disabled={busy}
+                      onClick={() => start(async () => { await unlockUser(u.id); setNotice((s) => ({ ...s, [u.id]: { text: "Unlocked. Their password is unchanged." } })); setMenu(null); })}>
+                      Unlock sign-in
                     </button>
                     <button role="menuitem" className={`block w-full rounded px-3 py-2 text-left hover:bg-surface-2 ${u.active ? "text-danger" : ""}`} disabled={busy}
                       onClick={() => start(async () => { await setUserActive(u.id, !u.active); setMenu(null); })}>

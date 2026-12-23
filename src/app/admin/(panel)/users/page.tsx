@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { ROLE_TYPES, roleLabel } from "@/lib/constants";
 import { filterOptions } from "@/lib/reports";
 import { FilterBar } from "@/components/FilterBar";
+import { lockedAccounts } from "@/lib/sign-in-guard";
 import { UsersTable } from "./UsersTable";
 import { UploadUsers } from "./UploadUsers";
 
@@ -33,6 +34,8 @@ export default async function Users({ searchParams }: { searchParams: Promise<Re
     filterOptions(admin),
     isSuper ? db.admin.findMany({ where: { role: "LOCAL_ADMIN" }, orderBy: { name: "asc" } }) : Promise.resolve([]),
   ]);
+  const now = new Date();
+  const lockedFromAnAddress = await lockedAccounts("user", users.map((u) => u.id));
 
   return (
     <div className="space-y-4">
@@ -57,7 +60,8 @@ export default async function Users({ searchParams }: { searchParams: Promise<Re
         users={users.map((u) => ({
           id: u.id, name: u.name, phone: u.phone, role: roleLabel(u.roleType), district: u.district.name, block: u.block.name,
           localAdmin: u.localAdmin?.name ?? "", active: u.active, ownPassword: !!u.passwordChangedAt,
-          locked: !!u.lockedUntil && u.lockedUntil > new Date(),
+          startingExpired: !u.passwordChangedAt && !!u.startingPasswordExpiresAt && u.startingPasswordExpiresAt < now,
+          locked: (!!u.lockedUntil && u.lockedUntil > now) || lockedFromAnAddress.has(u.id),
         }))}
       />
     </div>
