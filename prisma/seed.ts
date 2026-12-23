@@ -28,7 +28,7 @@ async function main() {
     });
   }
 
-  const users = await importUsers(db, parseCsv(readFileSync("data/sample-users.csv", "utf8")), userPassword);
+  const users = await importUsers(db, parseCsv(readFileSync("data/sample-users.csv", "utf8")), { samplePassword: userPassword });
   console.log("Users:", users.created, "created,", users.updated, "updated,", users.errors.length, "errors");
 
   for (const [bankName, file] of [["General Knowledge", "data/sample-questions.json"], ["Mathematics", "data/sample-questions-math.json"]]) {

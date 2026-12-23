@@ -1,11 +1,17 @@
 import type { Difficulty, PrismaClient, RoleType } from "@prisma/client";
 import { z } from "zod";
-import { protectPassword } from "./passwords";
+import { protectPassword, startingPassword } from "./passwords";
 
 // Turns uploaded files into database rows. Used by admin uploads and by the sample-data seed.
 // Each importer checks every row and reports problems by row number instead of stopping at the first.
 
-export type ImportReport = { created: number; updated: number; errors: { row: number; message: string }[] };
+export type ImportReport = {
+  created: number;
+  updated: number;
+  errors: { row: number; message: string }[];
+  /** New users' starting passwords, for the admin to download once. Never stored in plain text. */
+  passwords?: { name: string; district: string; block: string; role: string; phone: string; password: string }[];
+};
 
 const roleMap: Record<string, RoleType> = { teacher: "TEACHER", worker: "WORKER", helper: "HELPER", dummy: "DUMMY" };
 
@@ -25,14 +31,17 @@ const userRow = z.object({
 
 /**
  * Users CSV columns: district, block, role_type, phone, name, local_admin (username, optional),
- * password (optional; the default password is used when empty).
+ * password (optional; a random starting password is made when empty).
  * Existing users (same district + block + role type + phone) are updated; their password only
- * changes when the file gives one.
+ * changes when the file gives one. New users' starting passwords come back in the report so the
+ * admin can hand them out.
+ *
+ * `samplePassword` is only for the sample-data seed on a laptop: every sample user gets it, with no expiry.
  */
-export async function importUsers(db: PrismaClient, rows: Record<string, string>[], defaultPassword: string): Promise<ImportReport> {
-  const report: ImportReport = { created: 0, updated: 0, errors: [] };
+export async function importUsers(db: PrismaClient, rows: Record<string, string>[], { samplePassword }: { samplePassword?: string } = {}): Promise<ImportReport> {
+  const report: ImportReport = { created: 0, updated: 0, errors: [], passwords: [] };
   const admins = new Map((await db.admin.findMany({ where: { role: "LOCAL_ADMIN" } })).map((a) => [a.username.toLowerCase(), a.id]));
-  const defaultProtected = await protectPassword(defaultPassword);
+  const sampleProtected = samplePassword ? await protectPassword(samplePassword) : null;
 
   for (const [i, raw] of rows.entries()) {
     const rowNo = i + 2; // +1 for the header, +1 for 1-based numbering
@@ -55,20 +64,25 @@ export async function importUsers(db: PrismaClient, rows: Record<string, string>
     });
     const key = { districtId: district.id, blockId: block.id, roleType: r.role_type, phone: r.phone };
     const existing = await db.user.findUnique({ where: { districtId_blockId_roleType_phone: key } });
-    const pw = r.password ? await protectPassword(r.password) : null;
+    const given = r.password ? await startingPassword(r.password) : null;
     if (existing) {
       await db.user.update({
         where: { id: existing.id },
         data: {
           name: r.name,
           ...(localAdminId ? { localAdminId } : {}),
-          ...(pw ? { ...pw, sessionVersion: { increment: 1 } } : {}),
+          ...(given ? { ...given.data, sessionVersion: { increment: 1 } } : {}),
         },
       });
       report.updated++;
-    } else {
-      await db.user.create({ data: { ...key, name: r.name, localAdminId, ...(pw ?? defaultProtected) } });
+    } else if (sampleProtected) {
+      await db.user.create({ data: { ...key, name: r.name, localAdminId, ...sampleProtected } });
       report.created++;
+    } else {
+      const start = given ?? await startingPassword();
+      await db.user.create({ data: { ...key, name: r.name, localAdminId, ...start.data } });
+      report.created++;
+      if (!given) report.passwords!.push({ name: r.name, district: r.district, block: r.block, role: raw.role_type ?? "", phone: r.phone, password: start.plain });
     }
   }
   return report;

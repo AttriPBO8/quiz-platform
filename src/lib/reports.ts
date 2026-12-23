@@ -4,8 +4,10 @@ import { db } from "./db";
 import { quizScope, userScope } from "./auth";
 import { formatDate, roleLabel } from "./constants";
 import { quizStatusFor, type QuizStatus } from "./quiz-engine";
+import { finalizeAllExpiredAttempts } from "./attempts";
 
-// Read-only queries behind the admin results screens and their CSV downloads.
+// Queries behind the admin results screens and their CSV downloads. They first score any
+// attempt whose time ran out, so nothing is left showing "In progress" by mistake.
 // Every query is limited to what the signed-in admin may see.
 
 export type ResultFilters = { quizId?: string; districtId?: string; blockId?: string; roleType?: string; status?: string; q?: string };
@@ -20,6 +22,7 @@ export const STATUS_LABEL: Record<QuizStatus, string> = {
 const fmtDate = formatDate;
 
 export async function getResultRows(admin: Pick<Admin, "id" | "role">, f: ResultFilters) {
+  await finalizeAllExpiredAttempts();
   const roleType = (["TEACHER", "WORKER", "HELPER", "DUMMY"] as const).find((r) => r === f.roleType);
   const userWhere: Prisma.UserWhereInput = {
     ...userScope(admin),
@@ -95,6 +98,7 @@ export async function filterOptions(admin: Pick<Admin, "id" | "role">) {
 
 /** Per-question figures for one question bank: times asked, correct, wrong or skipped. */
 export async function questionStats(bankId: string, quizIds?: string[]) {
+  await finalizeAllExpiredAttempts();
   const questions = await db.question.findMany({ where: { bankId }, orderBy: { externalId: "asc" } });
   const attempts = await db.attempt.findMany({
     where: { status: "SUBMITTED", quiz: { bankId, ...(quizIds ? { id: { in: quizIds } } : {}) }, user: { roleType: { not: "DUMMY" } } },
