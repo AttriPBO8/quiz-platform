@@ -59,6 +59,24 @@ function tempPassword_() { // readable, no look-alike characters
   return s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8);
 }
 
+// If the super admin is locked out: gives the owner's super admin account a new starting password, shown once in the log.
+function resetSuperAdmin() {
+  reset_(); ownerOnly_();
+  return locked_(function () {
+    var ix = mac_('email', Session.getEffectiveUser().getEmail().toLowerCase());
+    var u = find_('Users', function (r) { return r.role === 'super' && r.loginIx === ix; }) || find_('Users', function (r) { return r.role === 'super' && r.test !== 'Y'; });
+    if (!u) throw new Error('No super admin found. Run setup.');
+    var pw = tempPassword_(), p = profileOf_(u);
+    p.mustChange = true; p.tempSetOn = today_();
+    patch_('Users', u.id, { pw: hashPw_(pw), status: 'active', profileEnc: seal_(p, 'Users|' + u.id) });
+    remove_('Sessions', function (r) { return r.userId === u.id; });
+    CacheService.getScriptCache().remove('lock.' + u.loginIx);
+    audit_('-', '-', 'super admin password reset by owner', u.id);
+    console.log('Super admin sign-in: ' + p.email + ' with starting password ' + pw + ' (shown only once). Use the super admin sign-in page: add ?page=super to the web app address.');
+    return p.email;
+  });
+}
+
 // After sample data is gone, mark this copy as the production portal.
 function markAsProduction() {
   reset_(); ownerOnly_();

@@ -14,7 +14,7 @@ const appJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8
 test('only intended top-level names lack a trailing underscore', () => {
   const names = [...code.matchAll(/^function ([A-Za-z0-9_$]+)\s*\(/gm)].map((m) => m[1]);
   const shared = ['daysBetween', 'addDays', 'progressOf', 'reminderDue', 'percent'];
-  const allowed = ['doGet', 'api', 'setup', 'markAsProduction', 'morning', 'nightly', 'afterDeadline', 'addSampleData', 'removeSampleData'].concat(shared);
+  const allowed = ['doGet', 'api', 'setup', 'resetSuperAdmin', 'markAsProduction', 'morning', 'nightly', 'afterDeadline', 'addSampleData', 'removeSampleData'].concat(shared);
   const open = names.filter((n) => !n.endsWith('_'));
   assert.deepEqual(open.filter((n) => allowed.indexOf(n) < 0), [], 'unexpected public functions');
   // shared helpers are pure: they take plain values and touch no service
@@ -23,7 +23,7 @@ test('only intended top-level names lack a trailing underscore', () => {
 
 test('owner functions refuse visitors', () => {
   const T = ready();
-  for (const fn of ['setup', 'markAsProduction', 'morning', 'nightly', 'afterDeadline', 'addSampleData', 'removeSampleData']) {
+  for (const fn of ['setup', 'resetSuperAdmin', 'markAsProduction', 'morning', 'nightly', 'afterDeadline', 'addSampleData', 'removeSampleData']) {
     assert.throws(() => T.ctx[fn](), /Only the owner/, fn);
   }
   // a forged trigger id is not enough
@@ -504,4 +504,34 @@ test('doGet fills the page with valid themes and settings, with < escaped', () =
   assert.ok(html.indexOf('/*__THEMES__*/') < 0 && html.indexOf('/*__CONFIG__*/') < 0);
   assert.ok(html.indexOf('"id":"passport"') > 0 && html.indexOf('"env":"test"') > 0);
   assert.ok(html.indexOf('</script><b>') < 0);
+});
+
+test('each kind of account signs in only on its own page', () => {
+  const T = ready();
+  const pages = { 'Asha Verma': 'admin', 'Sample Super Admin': 'super', 'Neha Sharma': 'user', 'Priya Singh': 'user' };
+  for (const [name, own] of Object.entries(pages)) {
+    for (const portal of ['user', 'admin', 'super']) {
+      const r = T.call('login', { id: T.acct(name), password: T.pw, portal });
+      if (portal === own) assert.ok(r.ok, name + ' on ' + portal);
+      else assert.equal(r.code, 'WRONG_PAGE', name + ' on ' + portal);
+    }
+  }
+  // a wrong password on the wrong page gives the ordinary answer, so the page check reveals nothing
+  assert.equal(T.call('login', { id: T.acct('Asha Verma'), password: 'not-the-password', portal: 'user' }).code, 'NO_MATCH');
+  assert.equal(T.call('login', { id: T.acct('Asha Verma'), password: T.pw, portal: 'nonsense' }).code, 'WRONG_PAGE'); // unknown pages count as the main page
+});
+
+test('the owner can give the super admin a new starting password', () => {
+  const T = ready();
+  const email = T.asOwner(() => T.ctx.resetSuperAdmin());
+  assert.equal(email, 'owner@test.example');
+  assert.equal(T.call('login', { id: email, password: 'wrong-password-x', portal: 'super' }).code, 'NO_MATCH');
+});
+
+test('doGet tells the page which sign-in page it is', () => {
+  const T = ready();
+  T.st.page = page;
+  assert.ok(T.ctx.doGet({ parameter: { page: 'super' } }).getContent().indexOf('"page":"super"') > 0);
+  assert.ok(T.ctx.doGet({ parameter: { page: '<x>' } }).getContent().indexOf('"page":"user"') > 0);
+  assert.ok(T.ctx.doGet().getContent().indexOf('"page":"user"') > 0);
 });

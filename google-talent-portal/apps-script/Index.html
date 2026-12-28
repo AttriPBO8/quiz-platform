@@ -117,6 +117,10 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .cover { width: min(440px, 100%); background: var(--accent); color: var(--accent-text); border-radius: 22px 22px 22px 22px; padding: 34px 28px 28px; box-shadow: 0 30px 60px -30px rgba(0,0,0,.45), inset 0 0 0 2px color-mix(in srgb, var(--accent-text) 15%, transparent); position: relative; overflow: hidden; }
 .cover::before { content: ''; position: absolute; inset: 10px; border: 1.5px dashed color-mix(in srgb, var(--accent-text) 35%, transparent); border-radius: 16px; pointer-events: none; }
 .cover h1 { font-size: 2.2rem; margin: 10px 0 2px; }
+.cover.staff { background: var(--text); color: var(--bg); } /* staff pages look different, so nobody signs in on the wrong one by mistake */
+.cover.staff .emblem { color: var(--bg); }
+.cover-badge { text-align: center; margin: 8px 0 0; font: 800 .8rem var(--display); letter-spacing: .12em; text-transform: uppercase; opacity: .9; }
+.cover-foot a { color: inherit; font-weight: 700; }
 .cover .tagline { opacity: .9; margin-bottom: 22px; }
 .cover form { background: var(--surface); color: var(--text); border-radius: 14px; padding: 18px; position: relative; }
 .cover .emblem { display: block; margin: 0 auto; }
@@ -1394,15 +1398,27 @@ function orgBar() {
 }
 
 // ---------------------------------------------------------------- sign in
+var PAGES = { // three sign-in pages: learners and trainers, admins, the super admin
+  user: { badge: '', tagline: 'Every training you finish is a stamp in your passport.', help: 'Forgot your password? Ask your admin or trainer to give you a new starting password.', foot: 'Your details are encrypted and visible only to your organization.' },
+  admin: { badge: 'Admin sign-in', tagline: 'Manage quizzes, people, batches and talent for your organization.', help: 'Forgot your password? Ask the portal\'s super admin for a new starting password.', foot: '' },
+  super: { badge: 'Super admin sign-in', tagline: 'Every organization, dashboard and backup.', help: 'Lost access? The owner of the Google account can run resetSuperAdmin in the Apps Script editor to get a new starting password.', foot: 'This page is for the portal owner only.' }
+};
+function pageLink(page, label) { // the live app needs a real link that leaves Google's frame; the preview switches in place
+  if (CONFIG.preview) return '<a href="#" data-act="loginPage" data-id="' + page + '">' + label + '</a>';
+  return '<a href="' + esc((CONFIG.url || '') + (page === 'user' ? '' : '?page=' + page)) + '" target="_top">' + label + '</a>';
+}
 function viewSignIn() {
-  return '<div class="cover-wrap"><div class="cover">' + emblem(64) +
-    '<h1 style="text-align:center">' + esc(CONFIG.name || 'Skill Passport') + '</h1><p class="tagline" style="text-align:center">Every training you finish is a stamp in your passport.</p>' +
+  var page = PAGES[CONFIG.page] ? CONFIG.page : 'user', P = PAGES[page];
+  var foot = page === 'admin' ? 'Learner or trainer? ' + pageLink('user', 'Use the main sign-in page') + '.' : page === 'user' ? P.foot + '<br>Admin? ' + pageLink('admin', 'Admin sign-in') : P.foot;
+  return '<div class="cover-wrap"><div class="cover' + (page !== 'user' ? ' staff' : '') + '">' + emblem(64) +
+    (P.badge ? '<p class="cover-badge">' + esc(P.badge) + '</p>' : '') +
+    '<h1 style="text-align:center">' + esc(CONFIG.name || 'Skill Passport') + '</h1><p class="tagline" style="text-align:center">' + esc(P.tagline) + '</p>' +
     '<form data-form="login" novalidate><div class="field"><label for="li-id">Email or mobile number</label><input id="li-id" name="id" autocomplete="username" inputmode="email" required aria-describedby="li-hint"><div id="li-hint" class="hint">Any format works, for example 98765 43210</div></div>' +
     '<div class="field"><label for="li-pw">Password</label><input id="li-pw" name="password" type="password" autocomplete="current-password" required></div>' +
     '<label class="check"><input type="checkbox" name="remember"> Keep me signed in on this device</label>' +
     '<button class="primary" type="submit" style="width:100%;margin-top:6px">Sign in</button>' +
-    '<p class="small muted" style="margin:12px 0 0">Forgot your password? Ask your admin or trainer to give you a new starting password.</p></form>' +
-    '<div class="cover-foot">Your details are encrypted and visible only to your organization.</div></div></div>';
+    '<p class="small muted" style="margin:12px 0 0">' + esc(P.help) + '</p></form>' +
+    '<div class="cover-foot">' + foot + '</div></div></div>';
 }
 function viewMustChange() {
   return '<div class="cover-wrap"><div class="cover">' + emblem(56) + '<h1 style="text-align:center;font-size:1.7rem">Choose your own password</h1><p class="tagline" style="text-align:center">One quick step before your first training.</p>' +
@@ -1920,6 +1936,7 @@ function findPerson(id) { return (S.data.people || []).filter(function (x) { ret
 function busy(btn, on) { if (btn) { btn.disabled = on; if (on) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy'); } }
 var ACTS = {
   home: function () { go(firstTab()); },
+  loginPage: function (el) { CONFIG.page = el.getAttribute('data-id'); render(); },
   tab: function (el) { closeDialog(); go(el.getAttribute('data-id')); },
   signOut: function () { call('logout').catch(function () { /* signs out locally anyway */ }); signOutLocal(); },
   startQuiz: function (el) { startQuiz(el.getAttribute('data-id')); },
@@ -2055,7 +2072,7 @@ function formData(form) {
 var FORMS = {
   login: function (f) {
     if (!f.id || !f.password) return Promise.reject(new Error('Enter your email or mobile number and your password.'));
-    return call('login', { id: f.id, password: f.password, remember: !!f.remember }).then(function (r) {
+    return call('login', { id: f.id, password: f.password, remember: !!f.remember, portal: CONFIG.page || 'user' }).then(function (r) {
       S.token = r.token; sset('sp.token', r.token, !!f.remember);
       return call('me').then(function (me) { S.me = me; applyTheme(me.theme); go(firstTab()); });
     });

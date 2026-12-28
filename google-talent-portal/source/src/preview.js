@@ -27,6 +27,8 @@
     box.addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
       if (b.hasAttribute('data-hide')) { box.remove(); return; }
+      var want = { 'Super admin': 'super', 'Admin': 'admin' }[b.textContent] || 'user'; // each kind of account has its own sign-in page
+      if (window.CONFIG && CONFIG.page !== want) { CONFIG.page = want; render(); }
       var id = document.getElementById('li-id'), pw = document.getElementById('li-pw');
       if (id && pw) { id.value = b.getAttribute('data-fill'); pw.value = sample.password; }
     });

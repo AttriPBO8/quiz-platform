@@ -66,18 +66,22 @@ var MEMO_ = {};
 function reset_() { MEMO_ = { t: {} }; }
 function fail_(msg, code) { var e = new Error(msg); e.safe = true; e.code = code || 'BAD_INPUT'; return e; }
 
-function doGet() {
+function doGet(e) {
   reset_();
   var page = HtmlService.createHtmlOutputFromFile('Index').getContent()
     .replace('/*__THEMES__*/[]', function () { return JSON.stringify(validThemes_()).replace(/</g, '\\u003c'); })
-    .replace('/*__CONFIG__*/{}', function () { return JSON.stringify(publicConfig_()).replace(/</g, '\\u003c'); });
+    .replace('/*__CONFIG__*/{}', function () { return JSON.stringify(publicConfig_(e && e.parameter && e.parameter.page)).replace(/</g, '\\u003c'); });
   return HtmlService.createHtmlOutput(page).setTitle(APP.name)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
 }
-function publicConfig_() {
-  var env = PropertiesService.getScriptProperties().getProperty('ENV') || 'test';
-  return { name: APP.name, env: env, tz: tz_() };
+// Three sign-in pages: learners and trainers on the main page, admins on ?page=admin, the super admin on ?page=super.
+var PORTALS_ = { user: ['user', 'trainer'], admin: ['admin'], super: ['super'] };
+function portal_(v) { return Object.prototype.hasOwnProperty.call(PORTALS_, String(v)) ? String(v) : 'user'; }
+function publicConfig_(page) {
+  var env = PropertiesService.getScriptProperties().getProperty('ENV') || 'test', url = '';
+  try { url = ScriptApp.getService().getUrl() || ''; } catch (x) { url = ''; }
+  return { name: APP.name, env: env, tz: tz_(), page: portal_(page), url: url };
 }
 
 function api(action, body, token) {
@@ -234,6 +238,12 @@ function login_(i) {
   var p = profileOf_(row);
   if (p.mustChange && p.tempSetOn && daysBetween(p.tempSetOn, today_()) > APP.tempPasswordDays) throw fail_('Your starting password has expired. Ask your admin for a new one.', 'EXPIRED');
   c.remove(k);
+  var portal = portal_(i.portal); // each kind of account signs in on its own page; checked only after the password, so it reveals nothing to a guesser
+  if (PORTALS_[portal].indexOf(row.role) < 0) {
+    audit_(row.orgId, row.id, 'login on wrong page', portal);
+    var where = row.role === 'admin' ? 'the admin sign-in page' : row.role === 'super' ? 'the super admin sign-in page' : 'the main sign-in page';
+    throw fail_('This account signs in on ' + where + '.' + (row.role === 'user' || row.role === 'trainer' ? '' : ' Use the link you were given for it.'), 'WRONG_PAGE');
+  }
   patch_('Users', row.id, { lastActive: new Date().toISOString() });
   audit_(row.orgId, row.id, 'login');
   return { token: start_(row.id, !!i.remember) };
@@ -976,6 +986,24 @@ function tempPassword_() { // readable, no look-alike characters
   var abc = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789', b = random_(12), s = '';
   for (var i = 0; i < 12; i++) s += abc[b[i] % abc.length];
   return s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8);
+}
+
+// If the super admin is locked out: gives the owner's super admin account a new starting password, shown once in the log.
+function resetSuperAdmin() {
+  reset_(); ownerOnly_();
+  return locked_(function () {
+    var ix = mac_('email', Session.getEffectiveUser().getEmail().toLowerCase());
+    var u = find_('Users', function (r) { return r.role === 'super' && r.loginIx === ix; }) || find_('Users', function (r) { return r.role === 'super' && r.test !== 'Y'; });
+    if (!u) throw new Error('No super admin found. Run setup.');
+    var pw = tempPassword_(), p = profileOf_(u);
+    p.mustChange = true; p.tempSetOn = today_();
+    patch_('Users', u.id, { pw: hashPw_(pw), status: 'active', profileEnc: seal_(p, 'Users|' + u.id) });
+    remove_('Sessions', function (r) { return r.userId === u.id; });
+    CacheService.getScriptCache().remove('lock.' + u.loginIx);
+    audit_('-', '-', 'super admin password reset by owner', u.id);
+    console.log('Super admin sign-in: ' + p.email + ' with starting password ' + pw + ' (shown only once). Use the super admin sign-in page: add ?page=super to the web app address.');
+    return p.email;
+  });
 }
 
 // After sample data is gone, mark this copy as the production portal.

@@ -11,7 +11,7 @@ A multi-organization (multi-tenant) portal where learners complete training quiz
 | `preview/index.html` | Open in a browser to try the whole app with sample data. It runs the real server code on a stand-in for Google, so nothing is saved. |
 | `source/` | Source code, build tool and automated tests (for developers) |
 
-> **Status, 28 Dec 2026.** The app passes 33 automated tests against an in-memory stand-in for Google's services, and every screen was checked in a browser at phone and desktop sizes. It has **not yet run on a live Google account**. The first live run (steps below) is the real test.
+> **Status, 28 Dec 2026.** The app passes 36 automated tests against an in-memory stand-in for Google's services, and every screen was checked in a browser at phone and desktop sizes. It has **not yet run on a live Google account**. The first live run (steps below) is the real test.
 
 ---
 
@@ -30,7 +30,7 @@ Use a Google account that exists only for this portal, not a personal Gmail. A p
 4. Click **Save**. In the function menu at the top choose **setup**, then click **Run**. Approve the permissions Google asks for (it will warn that the app is unverified, because it is your own: choose **Advanced**, then **Go to Skill Passport TEST**).
 5. Open **Execution log** at the bottom. Copy the **super admin email and starting password** shown there. It is shown only once.
 6. Choose **addSampleData** and click **Run**. The log lists every sample account and one shared sample password. Copy it.
-7. Click **Deploy > New deployment**. Choose type **Web app**. Set **Execute as: Me** and **Who has access: Anyone**. Click **Deploy** and copy the **Web app URL**. This is the test portal's address.
+7. Click **Deploy > New deployment**. Choose type **Web app**. Set **Execute as: Me** and **Who has access: Anyone**. Click **Deploy** and copy the **Web app URL**. This is the test portal's address. It has three sign-in pages (see "Sign-in pages" below).
 8. Open **Project Settings > Script properties**. Copy the value of **MASTER_KEY** into a password manager. **If this key is lost, the data cannot be read by anyone.**
 
 What `setup` created: a Google Sheet called *Skill Passport data (TEST)*, a Drive folder *Skill Passport backups (TEST)*, and three daily jobs (reminders at 9 am, reports and backup at 9 pm, deadline backup just after midnight, India time).
@@ -39,7 +39,7 @@ What `setup` created: a Google Sheet called *Skill Passport data (TEST)*, a Driv
 
 Please try these and tell us anything that looks different:
 
-- Sign in as the super admin. You will be asked to choose your own password.
+- Open the super admin sign-in page (the web app address with `?page=super` at the end) and sign in. You will be asked to choose your own password.
 - Sign in as a sample admin, learner and trainer (the sample password from step 6). Take a quiz, then reload the page.
 - Upload `samples/quiz - Basic Numeracy.xlsx` as an admin, and `samples/people - sample upload.xlsx`.
 - Download the Excel template from the Quizzes page (this checks that downloads work inside Google's page frame).
@@ -85,9 +85,23 @@ Replace the changed files in the editor, then **Deploy > Manage deployments > pe
 
 Nobody, including the super admin, can see anyone's password.
 
+### Sign-in pages
+
+Each kind of account has its own sign-in page. Add the ending shown to the web app address:
+
+| Who | Page | Address |
+|---|---|---|
+| Learners and trainers | Main sign-in | the web app address as it is (ends in `/exec`) |
+| Admins | Admin sign-in | `…/exec?page=admin` |
+| Super admin | Super admin sign-in | `…/exec?page=super` |
+
+Everyone signs in with their **email or mobile number** and password. An account can sign in only on its own page: an admin on the main page is told to use the admin page, and the same for the others. This message appears only after the right password, so it tells a stranger nothing. The main page links to the admin page; the super admin page is not linked from anywhere, so share it only with the portal owner. The two staff pages have a dark cover so nobody mixes them up with the learners' page.
+
+If the super admin is locked out, the owner of the Google account runs **resetSuperAdmin** in the Apps Script editor. It shows a new starting password once in the log.
+
 ### Profile fields
 
-First name, last name, phone, email, education (School, Graduate, Post Graduate), work skills, trainings completed (quizzes passed plus trainings done elsewhere), trainings assigned, completion status, state, district, board and role. Sign-in is by **email or phone number** plus password.
+First name, last name, phone, email, education (School, Graduate, Post Graduate), work skills, trainings completed (quizzes passed plus trainings done elsewhere), trainings assigned, completion status, state, district, board and role. Sign-in is by **email or mobile number** plus password, on the sign-in page for that kind of account.
 
 ### Quiz file format (Excel)
 

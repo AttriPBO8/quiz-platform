@@ -19,7 +19,7 @@ function load(opts) {
     asOwner(fn) { const was = G._state.active; G._state.active = G._state.owner; try { return fn(); } finally { G._state.active = was; } },
     call(action, body, token) { const r = JSON.parse(ctx.api(action, body === undefined ? '' : JSON.stringify(body), token)); return r; },
     ok(action, body, token) { const r = T.call(action, body, token); if (!r.ok) throw new Error(action + ' failed: ' + r.code + ' ' + r.error); return r.data; },
-    login(id, pw) { return T.ok('login', { id, password: pw }).token; },
+    login(id, pw, portal) { return T.ok('login', { id, password: pw, portal: portal || 'user' }).token; },
     tab(name) { const ss = G.SpreadsheetApp.openById(G._state.props.SHEET_ID); return ss.getSheetByName(name)._data; }
   };
   return T;
@@ -32,7 +32,7 @@ function ready() {
   T.st.active = '';
   T.sample = sample; T.pw = sample.password;
   T.acct = (name) => sample.accounts.filter((a) => a.name === name)[0].email;
-  T.as = (name) => T.login(T.acct(name), T.pw);
+  T.as = (name) => { const a = sample.accounts.filter((x) => x.name === name)[0]; return T.login(a.email, T.pw, { 'Super admin': 'super', 'Admin': 'admin' }[a.role] || 'user'); };
   return T;
 }
 module.exports = { load, ready, dist };
