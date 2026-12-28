@@ -20,6 +20,7 @@ var SCHEMA = {
   Assignments: ['id', 'orgId', 'quizId', 'userId', 'trainerId', 'batchId', 'assignedOn', 'dueDate', 'status', 'bestPct', 'attempts', 'completedOn', 'lastReminder', 'followUp', 'test', 'noteEnc'],
   Attempts: ['id', 'orgId', 'assignmentId', 'userId', 'quizId', 'startedAt', 'submittedAt', 'score', 'total', 'pct', 'answers'],
   Shortlists: ['id', 'orgId', 'createdOn', 'createdBy', 'test', 'dataEnc'],
+  ProfileRequests: ['id', 'orgId', 'userId', 'role', 'status', 'createdOn', 'decidedOn', 'decidedBy', 'test', 'dataEnc'],
   Backups: ['id', 'at', 'kind', 'fileId', 'name'],
   Audit: ['at', 'orgId', 'actorId', 'action', 'target', 'detail']
 };
@@ -106,7 +107,11 @@ function locked_(fn) {
   var keep = MEMO_.k; reset_(); MEMO_.k = keep; MEMO_.locked = true;
   try { return fn(); } finally { SpreadsheetApp.flush(); lock.releaseLock(); MEMO_.locked = false; MEMO_.t = {}; }
 }
-function sheet_(name) { MEMO_.ss = MEMO_.ss || SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('SHEET_ID')); return MEMO_.ss.getSheetByName(name); }
+function sheet_(name) {
+  MEMO_.ss = MEMO_.ss || SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('SHEET_ID'));
+  var sh = MEMO_.ss.getSheetByName(name); if (!sh) throw new Error('The ' + name + ' tab is missing. The owner should run setup again after updating the app.');
+  return sh;
+}
 function cell_(v) { if (Object.prototype.toString.call(v) === '[object Date]') return Utilities.formatDate(v, 'Etc/UTC', 'yyyy-MM-dd'); return String(v === null || v === undefined ? '' : v); }
 function put_(v) { v = cell_(v); return /^[=+\-@']/.test(v) ? "'" + v : v; } // never let text become a formula
 function line_(name, o) { return SCHEMA[name].map(function (c) { return put_(o[c]); }); }
@@ -297,7 +302,7 @@ function me_(i, me) {
   var p = me.profile;
   return { id: me.id, role: me.role, roleName: ROLE_NAMES[me.role], orgId: me.orgId, orgName: me.role === 'super' ? 'All organizations' : orgName_(me.orgId),
     firstName: p.firstName, lastName: p.lastName, email: p.email, phone: p.phone, mustChange: !!p.mustChange, theme: p.theme || '', test: me.test === 'Y',
-    today: today_(), env: publicConfig_().env, profile: profileOut_(p) };
+    today: today_(), env: publicConfig_().env, profile: profileOut_(p), nameHistory: p.nameHistory || [], request: me.role === 'super' ? null : latestRequest_(me.id) };
 }
 function logout_(i, me) { remove_('Sessions', function (r) { return r.id === me.sid; }); return {}; }
 function setTheme_(i, me) {
@@ -315,7 +320,8 @@ function myHome_(i, me) {
     .map(function (a) { var d = decorate_(a, qm[a.quizId], today); d.count = Number(qm[a.quizId].count); d.timeLimit = Number(qm[a.quizId].timeLimit); d.passPct = Number(qm[a.quizId].passPct); return d; });
   mine.sort(function (a, b) { return (a.done - b.done) || String(a.dueDate || '9999').localeCompare(String(b.dueDate || '9999')); });
   var p = me.profile;
-  return { assignments: mine, profile: profileOut_(p),
+  var u = find_('Users', function (r) { return r.id === me.id; });
+  return { assignments: mine, profile: profileOut_(p), history: historyOf_(u, p), nameHistory: p.nameHistory || [],
     trainingsCompleted: mine.filter(function (a) { return a.status === 'completed'; }).map(function (a) { return a.title; }).concat(p.otherTrainings || []),
     reminders: mine.filter(function (a) { return !a.done && a.dueDate; }).filter(function (a) { return a.daysLeft <= APP.reminderEveryDays; }).map(function (a) { return { id: a.id, title: a.title, daysLeft: a.daysLeft }; }) };
 }
@@ -323,14 +329,90 @@ function profileOut_(p) {
   return { firstName: p.firstName || '', lastName: p.lastName || '', phone: p.phone || '', email: p.email || '', education: p.education || '',
     skills: p.skills || [], otherTrainings: p.otherTrainings || [], state: p.state || '', district: p.district || '', board: p.board || '', jobRole: p.jobRole || '' };
 }
-function updateMyProfile_(i, me) { // people may change their own learning details, not their name, contact or role
-  var u = find_('Users', function (r) { return r.id === me.id; }), p = profileOf_(u);
-  if (i.education !== undefined) { var e = str_(i.education, 40, 'Education'); if (e && EDUCATION.indexOf(e) < 0) throw fail_('Choose School, Graduate or Post Graduate.'); p.education = e; }
-  if (i.skills !== undefined) p.skills = list_(i.skills, 30, 60, 'Work skills');
-  if (i.otherTrainings !== undefined) p.otherTrainings = list_(i.otherTrainings, 30, 80, 'Trainings');
-  patch_('Users', me.id, { profileEnc: seal_(p, 'Users|' + me.id) });
-  audit_(me.orgId, me.id, 'profile updated', me.id);
-  return { profile: profileOut_(p) };
+// ---- profile changes: people ask, an admin approves (the super admin approves admins' changes)
+var REQUEST_FIELDS_ = ['firstName', 'lastName', 'phone', 'email', 'education', 'skills', 'otherTrainings', 'state', 'district', 'board', 'jobRole'];
+function sameValue_(a, b) { return JSON.stringify(a === undefined ? '' : a) === JSON.stringify(b === undefined ? '' : b); }
+function requestProfileChange_(i, me) {
+  var u = find_('Users', function (r) { return r.id === me.id; }), cur = profileOf_(u), ask = i.changes;
+  if (!ask || typeof ask !== 'object' || Array.isArray(ask)) throw fail_('The changes were not readable.');
+  var merged = {}; REQUEST_FIELDS_.forEach(function (f) { merged[f] = ask[f] !== undefined ? ask[f] : cur[f]; });
+  var clean = cleanPerson_(merged), changes = {};
+  REQUEST_FIELDS_.forEach(function (f) { if (!sameValue_(clean[f], cur[f] === undefined ? (Array.isArray(clean[f]) ? [] : '') : cur[f])) changes[f] = clean[f]; });
+  if (!Object.keys(changes).length) throw fail_('Nothing has changed yet.');
+  if (u.role === 'admin' && changes.email === '') throw fail_('Admins need an email address.');
+  taken_(clean, u.id); // an email or phone already used by someone else is refused now, not at approval
+  var note = str_(i.note, 300, 'Note'), id = id_('r_');
+  remove_('ProfileRequests', function (r) { return r.userId === me.id && r.status === 'pending'; }); // a new request replaces the waiting one
+  insert_('ProfileRequests', { id: id, orgId: u.orgId, userId: u.id, role: u.role, status: 'pending', createdOn: new Date().toISOString(), decidedOn: '', decidedBy: '', test: u.test, dataEnc: seal_({ changes: changes, before: pick_(cur, Object.keys(changes)), note: note }, 'ProfileRequests|' + id) });
+  audit_(u.orgId, me.id, 'profile change requested', me.id, Object.keys(changes).join(', '));
+  return { request: latestRequest_(me.id) };
+}
+function pick_(o, keys) { var r = {}; keys.forEach(function (k) { r[k] = o[k] === undefined ? '' : o[k]; }); return r; }
+function requestOut_(r) {
+  var d = open_(r.dataEnc, 'ProfileRequests|' + r.id);
+  return { id: r.id, userId: r.userId, role: r.role, status: r.status, createdOn: r.createdOn, decidedOn: r.decidedOn, changes: d.changes, before: d.before, note: d.note || '', reason: d.reason || '' };
+}
+function latestRequest_(userId) {
+  var mine = rows_('ProfileRequests').filter(function (r) { return r.userId === userId; }).sort(function (a, b) { return b.createdOn.localeCompare(a.createdOn); });
+  return mine[0] ? requestOut_(mine[0]) : null;
+}
+function cancelProfileRequest_(i, me) {
+  remove_('ProfileRequests', function (r) { return r.userId === me.id && r.status === 'pending'; });
+  audit_(me.orgId, me.id, 'profile change cancelled', me.id);
+  return { request: latestRequest_(me.id) };
+}
+function approverCovers_(me, r) { // admins approve learners and trainers in their own organization; the super admin approves anyone, including admins
+  if (me.role === 'super') return true;
+  return r.orgId === me.orgId && (r.role === 'user' || r.role === 'trainer');
+}
+function listProfileRequests_(i, me) {
+  var orgId = orgOf_(me, i), byId = {}; people_(orgId).forEach(function (p) { byId[p.id] = p; });
+  rows_('Users').forEach(function (u) { if (u.orgId === orgId && u.role === 'admin' && me.role === 'super') { var p = profileOf_(u); byId[u.id] = { name: ((p.firstName || '') + ' ' + (p.lastName || '')).trim() }; } });
+  return { requests: rows_('ProfileRequests').filter(function (r) { return r.orgId === orgId && r.status === 'pending' && approverCovers_(me, r) && byId[r.userId]; })
+    .map(function (r) { var o = requestOut_(r); o.name = byId[r.userId].name; o.roleName = ROLE_NAMES[r.role]; return o; }) };
+}
+function decideProfileRequest_(i, me) {
+  if (!idOk_(i.id, 'r_')) throw fail_('That request was not found.', 'NOT_FOUND');
+  var r = find_('ProfileRequests', function (x) { return x.id === i.id; });
+  if (!r || r.status !== 'pending' || !approverCovers_(me, r) || (me.role === 'super' && r.orgId !== orgOf_(me, i))) { audit_(me.orgId, me.id, 'denied', 'request ' + i.id); throw fail_('That request was not found, or someone already decided it.', 'NOT_FOUND'); }
+  if (r.userId === me.id) throw fail_('Someone else must approve your own changes.');
+  var d = open_(r.dataEnc, 'ProfileRequests|' + r.id), reason = str_(i.reason, 300, 'Reason'), now = new Date().toISOString();
+  if (i.approve) {
+    var u = find_('Users', function (x) { return x.id === r.userId; }); if (!u) throw fail_('That person no longer exists.', 'NOT_FOUND');
+    var p = profileOf_(u), merged = {};
+    REQUEST_FIELDS_.forEach(function (f) { merged[f] = d.changes[f] !== undefined ? d.changes[f] : p[f]; });
+    var clean = cleanPerson_(merged), ix = taken_(clean, u.id);
+    applyProfile_(p, clean, now);
+    patch_('Users', u.id, { loginIx: ix.loginIx, phoneIx: ix.phoneIx, profileEnc: seal_(p, 'Users|' + u.id) });
+  } else d.reason = reason;
+  patch_('ProfileRequests', r.id, { status: i.approve ? 'approved' : 'rejected', decidedOn: now, decidedBy: me.id, dataEnc: seal_(d, 'ProfileRequests|' + r.id) });
+  audit_(r.orgId, me.id, 'profile change ' + (i.approve ? 'approved' : 'rejected'), r.userId, Object.keys(d.changes).join(', '));
+  return { status: i.approve ? 'approved' : 'rejected' };
+}
+// Apply approved or admin-made changes. A name change keeps the old name, with the moment it stopped being used,
+// so every training stays on the person's record under the name it was earned with.
+function applyProfile_(p, clean, now) {
+  var oldName = ((p.firstName || '') + ' ' + (p.lastName || '')).trim(), newName = ((clean.firstName || '') + ' ' + (clean.lastName || '')).trim();
+  if (oldName && oldName !== newName) { p.nameHistory = (p.nameHistory || []).concat([{ name: oldName, until: now }]); }
+  PERSON_FIELDS_.forEach(function (f) { p[f] = clean[f]; });
+  return p;
+}
+function nameAt_(p, iso) { // the name a person had at a moment
+  var h = (p.nameHistory || []).slice().sort(function (a, b) { return a.until.localeCompare(b.until); });
+  for (var k = 0; k < h.length; k++) if (iso && iso < h[k].until) return h[k].name;
+  return ((p.firstName || '') + ' ' + (p.lastName || '')).trim();
+}
+function historyIndex_(orgId) { // quizzes and completed trainings of one organization, looked up once per request
+  var x = { qm: {}, byUser: {} };
+  rows_('Quizzes').forEach(function (q) { if (q.orgId === orgId) x.qm[q.id] = q; });
+  rows_('Assignments').forEach(function (a) { if (a.orgId === orgId && a.status === 'completed' && x.qm[a.quizId]) (x.byUser[a.userId] = x.byUser[a.userId] || []).push(a); });
+  return x;
+}
+function historyOf_(u, p, idx) { // every training completed, under the name it was earned with; it never changes when the name does
+  idx = idx || historyIndex_(u.orgId); var qm = idx.qm;
+  return (idx.byUser[u.id] || []).slice()
+    .sort(function (a, b) { return a.completedOn.localeCompare(b.completedOn); })
+    .map(function (a) { return { title: qm[a.quizId].title, completedOn: a.completedOn, pct: Number(a.bestPct), earnedAs: nameAt_(p, a.completedOn) }; });
 }
 function ownAssignment_(me, id) {
   if (!idOk_(id, 'g_')) throw fail_('That training was not found.', 'NOT_FOUND');
@@ -448,17 +530,23 @@ function orgDashboard_(i, me) {
   s.kpis.trainers = trainers.length;
   s.kpis.quizzes = quizzesOf_(orgId).filter(function (q) { return q.status === 'published'; }).length;
   s.kpis.activeToday = ppl.filter(function (p) { return p.lastActive === today; }).length;
+  s.kpis.pendingProfiles = rows_('ProfileRequests').filter(function (r) { return r.orgId === orgId && r.status === 'pending' && approverCovers_(me, r); }).length;
   return Object.assign(s, { trainers: trainers, orgName: orgName_(orgId), today: today,
     overdueList: rows.filter(function (d) { return d.status === 'overdue'; }).slice(0, 50).map(function (d) { var p = byId[d.userId] || {}; return { name: p.name, title: d.title, dueDate: d.dueDate, trainer: (byId[d.trainerId] || {}).name || '' }; }) });
 }
 function listPeople_(i, me) {
   var orgId = orgOf_(me, i), today = today_(), qm = quizMap_(orgId), asg = assignmentsOf_(orgId);
-  var batches = rows_('Batches').filter(function (b) { return b.orgId === orgId; });
+  var batches = rows_('Batches').filter(function (b) { return b.orgId === orgId; }), urows = {};
+  rows_('Users').forEach(function (u) { urows[u.id] = u; });
+  var hidx = historyIndex_(orgId);
   return { people: people_(orgId).map(function (p) {
     var mine = asg.filter(function (a) { return a.userId === p.id && qm[a.quizId]; }).map(function (a) { return decorate_(a, qm[a.quizId], today); });
     var out = Object.assign({}, p);
     out.trainingsAssigned = mine.map(function (d) { return d.title; });
     out.trainingsCompleted = mine.filter(function (d) { return d.status === 'completed'; }).map(function (d) { return d.title; }).concat(p.otherTrainings);
+    var u = urows[p.id], full = profileOf_(u);
+    out.previousNames = full.nameHistory || [];
+    out.history = historyOf_(u, full, hidx);
     out.completion = mine.length ? mine.filter(function (d) { return d.status === 'completed'; }).length + ' of ' + mine.length : 'None assigned';
     out.batches = batches.filter(function (b) { return b.memberIds.split(',').indexOf(p.id) >= 0 || b.trainerIds.split(',').indexOf(p.id) >= 0; }).map(function (b) { return b.name; });
     return out;
@@ -505,7 +593,7 @@ function savePersonLocked_(i, me, hash) {
     var u = find_('Users', function (r) { return r.id === i.id && r.orgId === orgId && (r.role === 'user' || r.role === 'trainer'); });
     if (!u) { audit_(orgId, me.id, 'denied', 'edit ' + i.id); throw fail_('That person was not found.', 'NOT_FOUND'); }
     var old = profileOf_(u), ix = taken_(p, u.id);
-    PERSON_FIELDS_.forEach(function (f) { old[f] = p[f]; });
+    applyProfile_(old, p, new Date().toISOString());
     var ch = { loginIx: ix.loginIx, phoneIx: ix.phoneIx, profileEnc: seal_(old, 'Users|' + u.id) };
     if (role !== u.role) { ch.role = role; remove_('Sessions', function (r) { return r.userId === u.id; }); }
     patch_('Users', u.id, ch);
@@ -586,6 +674,7 @@ function eraseUser_(id) {
   remove_('Sessions', function (r) { return r.userId === id; });
   remove_('Attempts', function (r) { return r.userId === id; });
   remove_('Assignments', function (r) { return r.userId === id; });
+  remove_('ProfileRequests', function (r) { return r.userId === id; });
   remove_('Users', function (r) { return r.id === id; });
   var b = {}; rows_('Batches').forEach(function (x) { if ((',' + x.memberIds + ',' + x.trainerIds + ',').indexOf(',' + id + ',') >= 0) b[x.id] = { memberIds: x.memberIds.split(',').filter(function (m) { return m !== id; }).join(','), trainerIds: x.trainerIds.split(',').filter(function (m) { return m !== id; }).join(',') }; });
   patchMany_('Batches', b);
@@ -595,7 +684,7 @@ function eraseUser_(id) {
 }
 function exportPerson_(i, me) { // everything the portal holds about one person
   var orgId = orgOf_(me, i), u = personIn_(orgId, i.id, me), p = profileOf_(u), qm = quizMap_(orgId);
-  return { person: profileOut_(p), role: ROLE_NAMES[u.role], status: u.status, createdOn: u.createdOn,
+  return { person: profileOut_(p), previousNames: p.nameHistory || [], history: historyOf_(u, p), profileRequests: rows_('ProfileRequests').filter(function (r) { return r.userId === u.id; }).map(requestOut_), role: ROLE_NAMES[u.role], status: u.status, createdOn: u.createdOn,
     trainings: assignmentsOf_(orgId).filter(function (a) { return a.userId === u.id; }).map(function (a) { return decorate_(a, qm[a.quizId], today_()); }),
     attempts: rows_('Attempts').filter(function (r) { return r.userId === u.id; }).map(function (r) { return { quiz: (qm[r.quizId] || {}).title, submittedAt: r.submittedAt, score: r.score + '/' + r.total, pct: Number(r.pct) }; }) };
 }
@@ -800,6 +889,7 @@ function listOrgs_(i, me) {
       learners: users.filter(function (u) { return u.orgId === o.id && u.role === 'user'; }).length,
       trainers: users.filter(function (u) { return u.orgId === o.id && u.role === 'trainer'; }).length,
       assigned: mine.length, completed: mine.filter(function (a) { return a.status === 'completed'; }).length,
+      pendingAdminChanges: rows_('ProfileRequests').filter(function (r) { return r.orgId === o.id && r.role === 'admin' && r.status === 'pending'; }).length,
       overdue: mine.filter(function (a) { return a.status !== 'completed' && a.dueDate && a.dueDate < today; }).length };
   }) };
 }
@@ -853,7 +943,10 @@ var ROUTES_ = {
   changePassword: { always: true, slow: true, fn: changePassword_ },
   setTheme: { write: true, fn: setTheme_ },
   myHome: { roles: ['user', 'trainer'], fn: myHome_ },
-  updateMyProfile: { roles: ['user', 'trainer', 'admin'], write: true, fn: updateMyProfile_ },
+  requestProfileChange: { roles: ['user', 'trainer', 'admin'], write: true, fn: requestProfileChange_ },
+  cancelProfileRequest: { roles: ['user', 'trainer', 'admin'], write: true, fn: cancelProfileRequest_ },
+  listProfileRequests: { roles: STAFF_, fn: listProfileRequests_ },
+  decideProfileRequest: { roles: STAFF_, write: true, fn: decideProfileRequest_ },
   startQuiz: { roles: ['user', 'trainer'], fn: startQuiz_ },
   submitQuiz: { roles: ['user', 'trainer'], write: true, fn: submitQuiz_ },
   review: { roles: ['user', 'trainer'], fn: review_ },

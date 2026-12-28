@@ -1357,14 +1357,14 @@ var LOADERS = {
   tdash: function () { return call('trainerHome').then(function (d) { S.data.tdash = d; }); },
   report: function () { return call('dayReport').then(function (d) { S.data.report = d; }); },
   dash: function () { return call('orgDashboard').then(function (d) { S.data.dash = d; }); },
-  people: function () { return Promise.all([call('listPeople'), call('listBatches')]).then(function (r) { S.data.people = r[0].people; S.data.batches = r[1].batches; }); },
+  people: function () { return Promise.all([call('listPeople'), call('listBatches'), call('listProfileRequests')]).then(function (r) { S.data.people = r[0].people; S.data.batches = r[1].batches; S.data.requests = r[2].requests; }); },
   quizzes: function () { return call('listQuizzes').then(function (d) { S.data.quizzes = d.quizzes; }); },
   batches: function () { return Promise.all([call('listPeople'), call('listBatches')]).then(function (r) { S.data.people = r[0].people; S.data.batches = r[1].batches; }); },
   assign: function () { return Promise.all([call('listPeople'), call('listBatches'), call('listQuizzes')]).then(function (r) { S.data.people = r[0].people; S.data.batches = r[1].batches; S.data.quizzes = r[2].quizzes; }); },
   talent: function () { return Promise.all([call('talentOptions'), call('listShortlists')]).then(function (r) { S.data.topts = r[0]; S.data.shortlists = r[1].shortlists; S.data.talent = S.data.talent || { picked: [], mode: 'all' }; }); },
   overview: function () { return call('superDashboard').then(function (d) { S.data.overview = d; S.orgs = d.orgs; }); },
   audit: function () { return call('auditLog').then(function (d) { S.data.audit = d.lines; }); },
-  profile: function () { return S.me.role === 'super' ? Promise.resolve() : call('me').then(function (d) { S.data.profile = d.profile; }); }
+  profile: function () { return S.me.role === 'super' ? Promise.resolve() : call('me').then(function (d) { S.data.profile = d.profile; S.data.request = d.request; S.data.nameHistory = d.nameHistory; }); }
 };
 
 // ---------------------------------------------------------------- render
@@ -1449,7 +1449,9 @@ function viewHome() {
     html += '<div class="reminder" role="note"><span aria-hidden="true">⏰</span><div><b>' + esc(r.title) + '</b> · ' + esc(dueText(r.daysLeft)) + '. ' + (r.daysLeft < 0 ? 'It is not too late, you can still finish it.' : 'A few minutes now keeps you on track.') + '</div></div>';
   });
   html += '<h2>My trainings</h2>' + (list.length ? '<div class="stamps">' + list.map(stampCard).join('') + '</div>' : '<div class="card empty">Nothing assigned yet.</div>');
-  if (d.trainingsCompleted.length) html += '<div class="card" style="margin-top:16px"><h3>Trainings completed</h3><div>' + d.trainingsCompleted.map(function (t) { return '<span class="tag">' + esc(t) + '</span>'; }).join('') + '</div></div>';
+  if (d.history.length || d.profile.otherTrainings.length) html += '<div class="card" style="margin-top:16px"><h3>My training history</h3>' + historyTable(d.history) +
+    (d.profile.otherTrainings.length ? '<p class="small" style="margin-top:10px"><b>Trainings completed elsewhere:</b> ' + d.profile.otherTrainings.map(function (t) { return '<span class="tag">' + esc(t) + '</span>'; }).join('') + '</p>' : '') +
+    (d.nameHistory.length ? '<p class="small muted">Your record keeps every training under the name you had when you completed it.</p>' : '') + '</div>';
   return html;
 }
 var STATUS = { completed: ['var(--good)', 'Completed', '✓'], retry: ['var(--warning)', 'Try again', '↻'], not_started: ['var(--neutral)', 'Not started', '○'], overdue: ['var(--critical)', 'Overdue', '!'], not_passed: ['var(--serious)', 'Not passed', '×'] };
@@ -1637,6 +1639,7 @@ function viewDash() {
   var k = d.kpis;
   return '<div class="head"><div><h1>' + esc(d.orgName) + '</h1><p class="muted" style="margin:0">Training progress on ' + esc(fdate(d.today)) + '</p></div><div class="row-btns no-print"><button type="button" data-act="tab" data-id="assign" class="primary">Assign a quiz</button><button type="button" data-act="exportDash">Download as CSV</button></div></div>' +
     kpis([['Active learners', k.learners], ['Trainers', k.trainers], ['Published quizzes', k.quizzes], ['Completion', pct(k.completionPct)], ['Overdue', k.overdue], ['Average best score', pct(k.avgPct)], ['Signed in today', k.activeToday]]) +
+    (k.pendingProfiles ? '<div class="reminder" role="note"><span aria-hidden="true">⏳</span><div><b>' + plural(k.pendingProfiles, 'profile change') + ' waiting for your approval.</b> <a href="#" data-act="tab" data-id="people">Review them in People</a></div></div>' : '') +
     '<div class="cols"><div class="card"><h3>Where every training stands</h3>' + segBar(d.split, 'split') + '</div><div class="card"><h3>Completions, last 14 days</h3>' + columns(d.trend, 'trend') + '</div></div>' +
     '<div class="cols"><div class="card"><h3>Completion by quiz</h3>' + hbars(d.byQuiz, 'quiz') + '</div>' +
     '<div class="card"><h3>Trainers</h3>' + (d.trainers.length ? '<div class="table-wrap"><table><thead><tr><th>Trainer</th><th class="num">Trainings</th><th class="num">Completion</th><th class="num">Overdue</th></tr></thead><tbody>' + d.trainers.map(function (t) { return '<tr><td>' + esc(t.name) + '</td><td class="num">' + t.assigned + '</td><td class="num">' + pct(t.completionPct) + '</td><td class="num">' + t.overdue + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="muted">No trainers yet.</p>') + '</div></div>' +
@@ -1644,12 +1647,19 @@ function viewDash() {
 }
 
 // ---------------------------------------------------------------- people
+function approvals() {
+  var r = S.data.requests || []; if (!r.length) return '';
+  return '<div class="card" id="approvals"><h2>Profile changes to approve (' + r.length + ')</h2>' + r.map(function (x) {
+    return '<div class="review-item"><div class="head" style="margin-bottom:8px"><div><b>' + esc(x.name) + '</b> <span class="muted small">' + esc(x.roleName) + ' · asked ' + esc(fdate(x.createdOn)) + '</span>' + (x.note ? '<div class="small">Note: ' + esc(x.note) + '</div>' : '') + '</div>' +
+      '<div class="row-btns"><button type="button" class="sm primary" data-act="approveRequest" data-id="' + esc(x.id) + '">Approve</button><button type="button" class="sm" data-act="rejectRequest" data-id="' + esc(x.id) + '">Turn down</button></div></div>' + changeTable(x) + '</div>';
+  }).join('') + '</div>';
+}
 function viewPeople() {
   var list = S.data.people || [], q = (S.pq || '').toLowerCase(), role = S.prole || '';
   var shown = list.filter(function (p) { return (!role || p.role === role) && (!q || (p.name + ' ' + p.email + ' ' + p.phone + ' ' + p.district + ' ' + p.jobRole).toLowerCase().indexOf(q) >= 0); });
   return '<div class="head"><div><h1>People</h1><p class="muted" style="margin:0">' + plural(list.filter(function (p) { return p.role === 'user'; }).length, 'learner') + ' and ' + plural(list.filter(function (p) { return p.role === 'trainer'; }).length, 'trainer') + '</p></div>' +
     '<div class="row-btns"><button type="button" class="primary" data-act="uploadPeople">Upload a list</button><button type="button" data-act="addPerson">Add one person</button><button type="button" data-act="peopleTemplate">Download Excel template</button></div></div>' +
-    '<div class="toolbar"><div class="field"><label for="pq">Search</label><input id="pq" type="search" value="' + esc(S.pq || '') + '" data-input="pq" placeholder="Name, email, phone, district or role"></div>' +
+    approvals() + '<div class="toolbar"><div class="field"><label for="pq">Search</label><input id="pq" type="search" value="' + esc(S.pq || '') + '" data-input="pq" placeholder="Name, email, phone, district or role"></div>' +
     '<div class="field" style="flex:0 1 200px"><label for="prole">Access</label><select id="prole" data-input="prole"><option value="">Everyone</option><option value="user"' + (role === 'user' ? ' selected' : '') + '>Learners</option><option value="trainer"' + (role === 'trainer' ? ' selected' : '') + '>Trainers</option></select></div></div>' +
     (shown.length ? '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Access</th><th>Contact</th><th>Education</th><th>State / District</th><th>Role</th><th>Trainings</th><th></th></tr></thead><tbody>' + shown.map(function (p) {
       return '<tr><td><b>' + esc(p.name) + '</b>' + (p.status !== 'active' ? ' <span class="pill"><i style="background:var(--neutral)"></i>Paused</span>' : '') + (p.mustChange ? '<div class="small muted">Has not signed in yet</div>' : '') + (p.test ? '<div class="small muted">Sample account</div>' : '') + '</td>' +
@@ -1679,6 +1689,8 @@ function personMenu(id) {
     '<p class="small" style="margin-top:12px"><b>Work skills:</b> ' + (p.skills.map(function (s) { return '<span class="tag">' + esc(s) + '</span>'; }).join('') || '–') + '</p>' +
     '<p class="small"><b>Trainings assigned:</b> ' + (p.trainingsAssigned.map(function (s) { return '<span class="tag">' + esc(s) + '</span>'; }).join('') || '–') + '</p>' +
     '<p class="small"><b>Trainings completed:</b> ' + (p.trainingsCompleted.map(function (s) { return '<span class="tag">' + esc(s) + '</span>'; }).join('') || '–') + '</p>' +
+    (p.previousNames.length ? '<p class="small"><b>Earlier names:</b> ' + p.previousNames.map(function (n) { return esc(n.name) + ' (until ' + esc(fdate(n.until)) + ')'; }).join(', ') + '</p>' : '') +
+    (p.history.length ? '<h3 style="margin-top:12px">Training history</h3>' + historyTable(p.history) : '') +
     '<div class="dlg-foot" style="justify-content:flex-start"><button type="button" data-act="editPerson" data-id="' + esc(id) + '">Edit details</button><button type="button" data-act="resetPw" data-id="' + esc(id) + '">New starting password</button>' +
     '<button type="button" data-act="togglePerson" data-id="' + esc(id) + '">' + (p.status === 'active' ? 'Pause account' : 'Turn account back on') + '</button><button type="button" data-act="exportPerson" data-id="' + esc(id) + '">Download their data</button><button type="button" class="danger" data-act="deletePerson" data-id="' + esc(id) + '">Delete…</button></div>');
 }
@@ -1895,7 +1907,7 @@ function viewOverview() {
     kpis([['Organizations', k.orgs], ['Learners', k.learners], ['Trainers', k.trainers], ['Completion', pct(k.completionPct)], ['Overdue', k.overdue], ['Average best score', pct(k.avgPct)]]) +
     '<div class="cols"><div class="card"><h3>All trainings by status</h3>' + segBar(d.split, 'osplit') + '</div><div class="card"><h3>Completions, last 14 days</h3>' + columns(d.trend, 'otrend') + '</div></div>' +
     '<div class="card"><h2>Organizations</h2><p class="small muted">Each organization\'s data is kept apart. Admins only ever see their own organization.</p>' + (d.orgs.length ? '<div class="table-wrap"><table><thead><tr><th>Organization</th><th>Admins</th><th class="num">Learners</th><th class="num">Trainers</th><th class="num">Completed</th><th class="num">Overdue</th><th></th></tr></thead><tbody>' + d.orgs.map(function (o) {
-      return '<tr><td><b>' + esc(o.name) + '</b>' + (o.status !== 'active' ? ' <span class="pill"><i style="background:var(--neutral)"></i>Paused</span>' : '') + '<div class="small muted">since ' + esc(fdate(o.createdOn)) + '</div></td><td class="small">' + (o.admins.map(function (a) { return esc(a.name) + ' (' + esc(a.email) + ')'; }).join('<br>') || '<span class="muted">none yet</span>') + '</td>' +
+      return '<tr><td><b>' + esc(o.name) + '</b>' + (o.status !== 'active' ? ' <span class="pill"><i style="background:var(--neutral)"></i>Paused</span>' : '') + '<div class="small muted">since ' + esc(fdate(o.createdOn)) + '</div>' + (o.pendingAdminChanges ? '<div class="small"><b>' + plural(o.pendingAdminChanges, 'admin profile change') + ' to approve</b> (Open, then People)</div>' : '') + '</td><td class="small">' + (o.admins.map(function (a) { return esc(a.name) + ' (' + esc(a.email) + ')'; }).join('<br>') || '<span class="muted">none yet</span>') + '</td>' +
         '<td class="num">' + o.learners + '</td><td class="num">' + o.trainers + '</td><td class="num">' + o.completed + ' / ' + o.assigned + '</td><td class="num">' + o.overdue + '</td>' +
         '<td><div class="row-btns"><button type="button" class="sm primary" data-act="openOrg" data-id="' + esc(o.id) + '">Open</button><button type="button" class="sm" data-act="adminDialog" data-id="' + esc(o.id) + '">Add admin</button><button type="button" class="sm ghost" data-act="orgDialog" data-id="' + esc(o.id) + '">Rename or pause</button></div></td></tr>';
     }).join('') + '</tbody></table></div>' : '<p class="muted">No organizations yet.</p>') + '</div>' +
@@ -1908,14 +1920,38 @@ function viewAudit() {
 }
 
 // ---------------------------------------------------------------- profile
+function historyTable(h) {
+  if (!h.length) return '<p class="muted">No trainings completed here yet.</p>';
+  return '<div class="table-wrap"><table><thead><tr><th>Training</th><th>Completed</th><th class="num">Score</th><th>Earned as</th></tr></thead><tbody>' + h.map(function (x) {
+    return '<tr><td>' + esc(x.title) + '</td><td class="nowrap">' + esc(fdate(x.completedOn)) + '</td><td class="num">' + pct(x.pct) + '</td><td>' + esc(x.earnedAs) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+}
+var FIELD_LABELS = { firstName: 'First name', lastName: 'Last name', phone: 'Phone', email: 'Email', education: 'Education', skills: 'Work skills', otherTrainings: 'Trainings completed elsewhere', state: 'State', district: 'District', board: 'Board', jobRole: 'Role (job)' };
+function showVal(v) { return Array.isArray(v) ? (v.join(', ') || '–') : (v === '' || v === undefined || v === null ? '–' : v); }
+function changeTable(r) {
+  return '<div class="table-wrap"><table><thead><tr><th>Field</th><th>Now</th><th>Asked for</th></tr></thead><tbody>' + Object.keys(r.changes).map(function (k) {
+    return '<tr><td>' + esc(FIELD_LABELS[k] || k) + '</td><td>' + esc(showVal(r.before[k])) + '</td><td><b>' + esc(showVal(r.changes[k])) + '</b></td></tr>'; }).join('') + '</tbody></table></div>';
+}
+function requestCard(r) {
+  if (!r) return '';
+  if (r.status === 'pending') return '<div class="reminder" role="note"><span aria-hidden="true">⏳</span><div><b>Waiting for approval</b> since ' + esc(fdate(r.createdOn)) + '. Your profile changes when your admin approves.' + changeTable(r) + '<button type="button" class="sm" data-act="cancelRequest" style="margin-top:8px">Cancel this request</button></div></div>';
+  if (r.status === 'rejected') return '<div class="card"><b>Your last change request was not approved</b> (' + esc(fdate(r.decidedOn)) + ').' + (r.reason ? '<p style="margin:6px 0 0">Reason: ' + esc(r.reason) + '</p>' : '') + '<p class="small muted" style="margin:6px 0 0">You can send a new request below.</p></div>';
+  return '<p class="small muted">Your last change was approved on ' + esc(fdate(r.decidedOn)) + '.</p>';
+}
+function profileForm(p) {
+  var f = function (name, label, val, type, extra) { return '<div class="field"><label for="mp-' + name + '">' + label + '</label><input id="mp-' + name + '" name="' + name + '" type="' + (type || 'text') + '" value="' + esc(val || '') + '"' + (extra || '') + '></div>'; };
+  return '<form data-form="myProfile"><h3>Update my profile</h3><div class="grid2">' + f('firstName', 'First name', p.firstName, 'text', ' required maxlength="60"') + f('lastName', 'Last name', p.lastName, 'text', ' maxlength="60"') +
+    f('phone', 'Mobile number', p.phone, 'tel', ' inputmode="tel"') + f('email', 'Email', p.email, 'email') +
+    '<div class="field"><label for="mp-education">Education</label><select id="mp-education" name="education"><option value="">Not given</option>' + EDUCATION.map(function (e) { return '<option' + (p.education === e ? ' selected' : '') + '>' + e + '</option>'; }).join('') + '</select></div>' +
+    f('state', 'State', p.state) + f('district', 'District', p.district) + f('board', 'Board', p.board) + f('jobRole', 'Role (job)', p.jobRole) + '</div>' +
+    f('skills', 'Work skills <span class="hint">separate with commas</span>', p.skills.join(', ')) + f('otherTrainings', 'Trainings completed elsewhere <span class="hint">separate with commas</span>', p.otherTrainings.join(', ')) +
+    '<div class="field"><label for="mp-note">Note for your admin <span class="hint">optional, for example why your name changed</span></label><input id="mp-note" name="note" maxlength="300"></div>' +
+    '<p class="small muted">' + (S.me.role === 'admin' ? 'The super admin approves changes to an admin\'s profile.' : 'Your admin approves changes before they show.') + ' Your training history stays on your record even if your name changes. Changing your email or mobile changes how you sign in.</p><button class="primary" type="submit">Send for approval</button></form>';
+}
 function viewProfile() {
   var p = S.data.profile, me = S.me;
   var themes = THEMES.map(function (t) { return '<button type="button" class="chip" data-act="tryTheme" data-id="' + esc(t.id) + '" aria-pressed="' + (S.themeNow === t.id) + '">' + esc(t.name) + '</button>'; }).join('');
   return '<h1>Profile</h1><div class="cols"><div class="card"><h3>' + esc(me.firstName + ' ' + (me.lastName || '')) + '</h3><p class="muted">' + esc(me.roleName) + ' · ' + esc(me.orgName) + '<br>' + esc(me.email || '') + (me.phone ? ' · ' + esc(me.phone) : '') + '</p>' +
-    (p ? '<form data-form="myProfile"><div class="field"><label for="mp-ed">Education</label><select id="mp-ed" name="education"><option value="">Not given</option>' + EDUCATION.map(function (e) { return '<option' + (p.education === e ? ' selected' : '') + '>' + e + '</option>'; }).join('') + '</select></div>' +
-      '<div class="field"><label for="mp-sk">Work skills <span class="hint">separate with commas</span></label><input id="mp-sk" name="skills" value="' + esc(p.skills.join(', ')) + '"></div>' +
-      '<div class="field"><label for="mp-tr">Trainings completed elsewhere <span class="hint">separate with commas</span></label><input id="mp-tr" name="otherTrainings" value="' + esc(p.otherTrainings.join(', ')) + '"></div>' +
-      '<p class="small muted">Name, phone, email, state, district, board and role are kept by your admin. Ask them to change those.</p><button class="primary" type="submit">Save</button></form>' : '') + '</div>' +
+    (p ? requestCard(S.data.request) + profileForm(p) : '') + ((S.data.nameHistory || []).length ? '<p class="small muted" style="margin-top:12px">Earlier names on your record: ' + S.data.nameHistory.map(function (n) { return esc(n.name) + ' (until ' + esc(fdate(n.until)) + ')'; }).join(', ') + '</p>' : '') + '</div>' +
     '<div class="card"><h3>Change password</h3><form data-form="changePw"><div class="field"><label for="cp-cur">Current password</label><input id="cp-cur" name="current" type="password" autocomplete="current-password" required></div>' + pwFields() + '<button type="submit">Change password</button><p class="small muted" style="margin-top:8px">Other devices are signed out when you change it.</p></form></div>' +
     '<div class="card"><h3>Look and feel</h3><p class="small muted">' + (me.theme ? 'You kept this theme.' : 'A new theme is picked each visit.') + ' Tap one to try it.</p><div class="chips">' + themes + '</div><div class="row-btns" style="margin-top:12px"><button type="button" class="sm primary" data-act="lockTheme">Keep this theme</button><button type="button" class="sm" data-act="unlockTheme">Random each visit</button></div>' +
     '<label class="check" style="margin-top:10px"><input type="checkbox" data-change="calm"' + (lget('sp.calm') === '1' ? ' checked' : '') + '> Calm mode (less movement)</label></div></div>';
@@ -1936,6 +1972,9 @@ function findPerson(id) { return (S.data.people || []).filter(function (x) { ret
 function busy(btn, on) { if (btn) { btn.disabled = on; if (on) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy'); } }
 var ACTS = {
   home: function () { go(firstTab()); },
+  cancelRequest: function () { call('cancelProfileRequest').then(function (r) { S.data.request = r.request; toast('Request cancelled.'); render(); }).catch(fail); },
+  approveRequest: function (el) { var id = el.getAttribute('data-id'); busy(el, true); call('decideProfileRequest', { id: id, approve: true }).then(function () { toast('Approved. The profile is updated.'); reload(); }).catch(function (e) { busy(el, false); fail(e); }); },
+  rejectRequest: function (el) { openDialog('Turn down this change?', '<form data-form="reject"><input type="hidden" name="id" value="' + esc(el.getAttribute('data-id')) + '"><div class="field"><label for="rj">Reason <span class="hint">the person sees this</span></label><input id="rj" name="reason" maxlength="300" required></div><div class="dlg-foot"><button type="button" data-act="closeDlg">Back</button><button class="primary" type="submit">Turn down</button></div></form>'); },
   loginPage: function (el) { CONFIG.page = el.getAttribute('data-id'); render(); },
   tab: function (el) { closeDialog(); go(el.getAttribute('data-id')); },
   signOut: function () { call('logout').catch(function () { /* signs out locally anyway */ }); signOutLocal(); },
@@ -2118,7 +2157,11 @@ var FORMS = {
   shortlist: function (f) { var t = S.data.talent; return call('saveShortlist', { name: f.name, role: f.role, userIds: S.slPick, criteria: { trainings: t.picked, mode: t.mode } }).then(function () { closeDialog(); toast('Shortlist saved.'); return call('listShortlists').then(function (d) { S.data.shortlists = d.shortlists; render(); }); }); },
   org: function (f) { return call('saveOrg', { id: f.id || undefined, name: f.name, status: f.paused ? 'paused' : 'active', orgId: '' }).then(function (r) { closeDialog(); toast('Organization saved.'); go('overview'); if (!f.id) setTimeout(function () { ACTS.adminDialog({ getAttribute: function () { return r.id; } }); }, 400); }); },
   admin: function (f) { return call('createAdmin', { orgId: f.orgId, password: f.password, person: { firstName: f.firstName, lastName: f.lastName, email: f.email, phone: f.phone } }).then(function () { showSecret('Admin added', 'They sign in with ' + f.email + ' and this starting password:', f.password); LOADERS.overview().then(render); }); },
-  myProfile: function (f) { return call('updateMyProfile', { education: f.education, skills: f.skills, otherTrainings: f.otherTrainings }).then(function (r) { S.data.profile = r.profile; toast('Saved.'); }); }
+  myProfile: function (f) {
+    var changes = {}; Object.keys(FIELD_LABELS).forEach(function (k) { changes[k] = f[k]; });
+    return call('requestProfileChange', { changes: changes, note: f.note }).then(function (r) { S.data.request = r.request; toast('Sent. Your admin will review it.'); render(); });
+  },
+  reject: function (f) { return call('decideProfileRequest', { id: f.id, approve: false, reason: f.reason }).then(function () { closeDialog(); toast('Request turned down. They can see your reason.'); reload(); }); }
 };
 document.addEventListener('submit', function (ev) {
   var form = ev.target, k = form.getAttribute('data-form'); if (!k || !FORMS[k]) return;

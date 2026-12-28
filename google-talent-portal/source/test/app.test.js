@@ -48,11 +48,11 @@ test('setup is safe to run twice and creates tabs, triggers, key and one super a
 
 // ---------------------------------------------------------------- 2. every route needs a session and the right role
 const ROLE_ROUTES = {
-  user: ['me', 'logout', 'changePassword', 'setTheme', 'myHome', 'updateMyProfile', 'startQuiz', 'submitQuiz', 'review'],
-  trainer: ['me', 'logout', 'changePassword', 'setTheme', 'myHome', 'updateMyProfile', 'startQuiz', 'submitQuiz', 'review', 'trainerHome', 'setFollowUp', 'dayReport'],
-  admin: ['me', 'logout', 'changePassword', 'setTheme', 'updateMyProfile', 'setFollowUp', 'dayReport', 'orgDashboard', 'listPeople', 'savePerson', 'importPeople', 'setPersonStatus', 'resetPassword', 'deletePerson', 'exportPerson', 'listQuizzes', 'importQuiz', 'quizDetail', 'setQuizStatus', 'listBatches', 'saveBatch', 'assign', 'talentOptions', 'talentSearch', 'saveShortlist', 'listShortlists', 'deleteShortlist']
+  user: ['me', 'logout', 'changePassword', 'setTheme', 'myHome', 'requestProfileChange', 'cancelProfileRequest', 'startQuiz', 'submitQuiz', 'review'],
+  trainer: ['me', 'logout', 'changePassword', 'setTheme', 'myHome', 'requestProfileChange', 'cancelProfileRequest', 'startQuiz', 'submitQuiz', 'review', 'trainerHome', 'setFollowUp', 'dayReport'],
+  admin: ['me', 'logout', 'changePassword', 'setTheme', 'requestProfileChange', 'cancelProfileRequest', 'listProfileRequests', 'decideProfileRequest', 'setFollowUp', 'dayReport', 'orgDashboard', 'listPeople', 'savePerson', 'importPeople', 'setPersonStatus', 'resetPassword', 'deletePerson', 'exportPerson', 'listQuizzes', 'importQuiz', 'quizDetail', 'setQuizStatus', 'listBatches', 'saveBatch', 'assign', 'talentOptions', 'talentSearch', 'saveShortlist', 'listShortlists', 'deleteShortlist']
 };
-ROLE_ROUTES.super = ROLE_ROUTES.admin.filter((r) => r !== 'updateMyProfile').concat(['listOrgs', 'saveOrg', 'createAdmin', 'superDashboard', 'auditLog', 'backupNow']);
+ROLE_ROUTES.super = ROLE_ROUTES.admin.filter((r) => r !== 'requestProfileChange' && r !== 'cancelProfileRequest').concat(['listOrgs', 'saveOrg', 'createAdmin', 'superDashboard', 'auditLog', 'backupNow']);
 
 test('every route except login refuses a missing or fake session', () => {
   const T = ready();
@@ -486,7 +486,7 @@ test('sample data comes out cleanly and production refuses it', () => {
   assert.throws(() => T.asOwner(() => T.ctx.markAsProduction()), /Sample data is still here/);
   const asha = T.as('Asha Verma');
   T.asOwner(() => T.ctx.removeSampleData());
-  for (const tab of ['Orgs', 'Users', 'Quizzes', 'Questions', 'Batches', 'Assignments', 'Attempts', 'Shortlists']) {
+  for (const tab of ['Orgs', 'Users', 'Quizzes', 'Questions', 'Batches', 'Assignments', 'Attempts', 'Shortlists', 'ProfileRequests']) {
     const rows = T.tab(tab).slice(1).filter((r) => r.some((c) => c !== ''));
     assert.equal(rows.filter((r) => tab === 'Users' ? r[2] !== 'super' : true).length, 0, tab + ' still has rows');
   }
@@ -534,4 +534,70 @@ test('doGet tells the page which sign-in page it is', () => {
   assert.ok(T.ctx.doGet({ parameter: { page: 'super' } }).getContent().indexOf('"page":"super"') > 0);
   assert.ok(T.ctx.doGet({ parameter: { page: '<x>' } }).getContent().indexOf('"page":"user"') > 0);
   assert.ok(T.ctx.doGet().getContent().indexOf('"page":"user"') > 0);
+});
+
+test('profile changes wait for an admin; the training history keeps the name it was earned with', () => {
+  const T = ready();
+  const priya = T.as('Priya Singh'), asha = T.as('Asha Verma'), farah = T.as('Farah Ali'), neha = T.as('Neha Sharma');
+  const before = T.ok('myHome', {}, priya).history;
+  assert.equal(before.length, 3);
+  assert.ok(before.every((h) => h.earnedAs === 'Priya Singh'));
+  assert.match(T.call('requestProfileChange', { changes: {} }, priya).error, /Nothing has changed/);
+  assert.match(T.call('requestProfileChange', { changes: { email: T.acct('Rohan Das') } }, priya).error, /already used/);
+  T.ok('requestProfileChange', { changes: { lastName: 'Singh Rathore', district: 'Sehore', skills: 'MS Excel, Data entry, Tally' }, note: 'Married name' }, priya);
+  // nothing changes until approved
+  assert.equal(T.ok('me', {}, priya).lastName, 'Singh');
+  assert.equal(T.ok('me', {}, priya).request.status, 'pending');
+  // other organizations and trainers cannot see or decide it
+  assert.equal(T.ok('listProfileRequests', {}, farah).requests.length, 0);
+  assert.equal(T.call('listProfileRequests', {}, neha).code, 'FORBIDDEN');
+  const reqs = T.ok('listProfileRequests', {}, asha).requests.filter((x) => x.name === 'Priya Singh');
+  assert.equal(reqs.length, 1); assert.equal(reqs[0].name, 'Priya Singh'); assert.equal(reqs[0].before.lastName, 'Singh');
+  assert.equal(T.call('decideProfileRequest', { id: reqs[0].id, approve: true }, farah).code, 'NOT_FOUND');
+  T.ok('decideProfileRequest', { id: reqs[0].id, approve: true }, asha);
+  assert.equal(T.call('decideProfileRequest', { id: reqs[0].id, approve: true }, asha).code, 'NOT_FOUND'); // only once
+  const me = T.ok('me', {}, priya);
+  assert.equal(me.lastName, 'Singh Rathore'); assert.equal(me.profile.district, 'Sehore');
+  assert.equal(me.nameHistory[0].name, 'Priya Singh');
+  const after = T.ok('myHome', {}, priya).history;
+  assert.equal(after.length, 3);
+  assert.ok(after.every((h) => h.earnedAs === 'Priya Singh'), 'old trainings stay under the old name');
+  // talent search and people list use the new name; the old one is kept as an earlier name
+  const p = T.ok('listPeople', {}, asha).people.filter((x) => x.firstName === 'Priya')[0];
+  assert.equal(p.name, 'Priya Singh Rathore'); assert.equal(p.previousNames[0].name, 'Priya Singh'); assert.equal(p.history.length, 3);
+  // the new name and old name are not readable in the Sheet
+  const dump = JSON.stringify(T.G.SpreadsheetApp.openById(T.st.props.SHEET_ID).getSheets().map((x) => x._data));
+  assert.ok(dump.indexOf('Rathore') < 0 && dump.indexOf('Married name') < 0);
+});
+
+test('a turned-down change shows its reason; an email change moves the sign-in', () => {
+  const T = ready();
+  const rohan = T.as('Rohan Das'), arjunAdmin = T.as('Vikram Rao');
+  T.ok('requestProfileChange', { changes: { firstName: 'Ro' } }, rohan);
+  T.ok('requestProfileChange', { changes: { email: 'rohan.new@sample.example' } }, rohan); // replaces the waiting one
+  const reqs = T.ok('listProfileRequests', {}, arjunAdmin).requests.filter((x) => x.name === 'Rohan Das');
+  assert.equal(reqs.length, 1); assert.deepEqual(Object.keys(reqs[0].changes), ['email']);
+  T.ok('decideProfileRequest', { id: reqs[0].id, approve: false, reason: 'Use your work email' }, arjunAdmin);
+  assert.equal(T.ok('me', {}, rohan).request.reason, 'Use your work email');
+  T.ok('requestProfileChange', { changes: { email: 'rohan.work@sample.example' } }, rohan);
+  T.ok('decideProfileRequest', { id: T.ok('listProfileRequests', {}, arjunAdmin).requests.filter((x) => x.name === 'Rohan Das')[0].id, approve: true }, arjunAdmin);
+  assert.equal(T.call('login', { id: T.acct('Rohan Das'), password: T.pw }).code, 'NO_MATCH');
+  assert.ok(T.login('rohan.work@sample.example', T.pw));
+  // cancel
+  T.ok('requestProfileChange', { changes: { board: 'CBSE' } }, rohan);
+  T.ok('cancelProfileRequest', {}, rohan);
+  assert.equal(T.ok('listProfileRequests', {}, arjunAdmin).requests.filter((x) => x.name === 'Rohan Das').length, 0);
+});
+
+test("an admin's own change needs the super admin", () => {
+  const T = ready();
+  const asha = T.as('Asha Verma'), vikram = T.as('Vikram Rao'), sup = T.as('Sample Super Admin');
+  T.ok('requestProfileChange', { changes: { jobRole: 'Programme head' } }, asha);
+  assert.equal(T.ok('listProfileRequests', {}, vikram).requests.filter((x) => x.name === 'Asha Verma').length, 0, 'another admin cannot approve it');
+  const org = T.ok('listOrgs', {}, sup).orgs.filter((o) => o.name.indexOf('Sample') === 0)[0];
+  assert.equal(org.pendingAdminChanges, 1);
+  const r = T.ok('listProfileRequests', { orgId: org.id }, sup).requests.filter((x) => x.name === 'Asha Verma');
+  assert.equal(r.length, 1);
+  T.ok('decideProfileRequest', { id: r[0].id, approve: true, orgId: org.id }, sup);
+  assert.equal(T.ok('me', {}, asha).profile.jobRole, 'Programme head');
 });

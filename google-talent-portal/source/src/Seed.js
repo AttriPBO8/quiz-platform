@@ -80,7 +80,7 @@ function resetSuperAdmin() {
 // After sample data is gone, mark this copy as the production portal.
 function markAsProduction() {
   reset_(); ownerOnly_();
-  var left = ['Orgs', 'Users', 'Quizzes', 'Batches', 'Assignments', 'Shortlists'].filter(function (t) { return rows_(t).some(function (r) { return r.test === 'Y'; }); });
+  var left = ['Orgs', 'Users', 'Quizzes', 'Batches', 'Assignments', 'Shortlists', 'ProfileRequests'].filter(function (t) { return rows_(t).some(function (r) { return r.test === 'Y'; }); });
   if (left.length) throw new Error('Sample data is still here (' + left.join(', ') + '). Run removeSampleData first.');
   props_().setProperty('ENV', 'production');
   SpreadsheetApp.openById(props_().getProperty('SHEET_ID')).rename(APP.name + ' data (PRODUCTION)');
@@ -324,6 +324,9 @@ function seedSample_() { // also used by the preview and tests
       if (done) atts.push({ id: id_('t_'), orgId: orgB, assignmentId: gid, userId: ids[k], quizId: qB, startedAt: asg[asg.length - 1].completedOn, submittedAt: asg[asg.length - 1].completedOn, score: 5, total: 6, pct: 83.3, answers: '{}' });
     });
     insert_('Assignments', asg); insert_('Attempts', atts);
+    var rq = id_('r_'); // one profile change waiting for the admin, to show approvals
+    insert_('ProfileRequests', { id: rq, orgId: orgA, userId: ids['meera.joshi'], role: 'user', status: 'pending', createdOn: new Date().toISOString(), decidedOn: '', decidedBy: '', test: 'Y',
+      dataEnc: seal_({ changes: { lastName: 'Joshi Kulkarni', district: 'Udaipur' }, before: { lastName: 'Joshi', district: 'Jaipur' }, note: 'Name after marriage, and I moved.' }, 'ProfileRequests|' + rq) });
     audit_('-', '-', 'sample data added', '', made.length + ' people');
     var lines = ['Sample data added. Every sample account uses this password: ' + pw + '  (shown only once)', 'Kavya Iyer must choose a new password at first sign-in, to show that step.', ''];
     made.forEach(function (m) { lines.push(m.role + ' | org ' + m.org + ' | ' + m.name + ' | ' + m.email + ' | ' + m.phone); });
@@ -347,6 +350,7 @@ function removeSample_() {
     remove_('Quizzes', function (r) { return inOrg(r) || r.test === 'Y'; });
     remove_('Batches', function (r) { return inOrg(r) || r.test === 'Y'; });
     remove_('Shortlists', function (r) { return inOrg(r) || r.test === 'Y'; });
+    remove_('ProfileRequests', function (r) { return inOrg(r) || r.test === 'Y' || users.indexOf(r.userId) >= 0; });
     remove_('Audit', function (r) { return inOrg(r) || users.indexOf(r.actorId) >= 0 || users.indexOf(r.target) >= 0; });
     remove_('Users', function (r) { return users.indexOf(r.id) >= 0; });
     remove_('Orgs', function (r) { return orgs.indexOf(r.id) >= 0; });

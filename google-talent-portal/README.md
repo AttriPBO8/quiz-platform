@@ -11,7 +11,7 @@ A multi-organization (multi-tenant) portal where learners complete training quiz
 | `preview/index.html` | Open in a browser to try the whole app with sample data. It runs the real server code on a stand-in for Google, so nothing is saved. |
 | `source/` | Source code, build tool and automated tests (for developers) |
 
-> **Status, 28 Dec 2026.** The app passes 36 automated tests against an in-memory stand-in for Google's services, and every screen was checked in a browser at phone and desktop sizes. It has **not yet run on a live Google account**. The first live run (steps below) is the real test.
+> **Status, 28 Dec 2026.** The app passes 39 automated tests against an in-memory stand-in for Google's services, and every screen was checked in a browser at phone and desktop sizes. It has **not yet run on a live Google account**. The first live run (steps below) is the real test.
 
 ---
 
@@ -59,7 +59,7 @@ If instead you want the test portal itself to become production: run **removeSam
 
 ## 3. Updating the app later
 
-Replace the changed files in the editor, then **Deploy > Manage deployments > pencil icon > Version: New version > Deploy**. The URL stays the same. Never touch the Sheet structure or the MASTER_KEY.
+Replace the changed files in the editor, run **setup** once more (it only adds anything new, such as a new tab, and never touches existing data), then **Deploy > Manage deployments > pencil icon > Version: New version > Deploy**. The URL stays the same. Never edit the Sheet structure by hand or change the MASTER_KEY.
 
 ---
 
@@ -81,7 +81,8 @@ Replace the changed files in the editor, then **Deploy > Manage deployments > pe
 | Dashboard of their own learners, follow-up dates and notes | ✓ | ✓ | own learners | |
 | End-of-day report (in the app and by email each evening) | ✓ | ✓ | own learners | |
 | Take assigned quizzes, see their passport and progress | | | ✓ | ✓ |
-| Edit own education, work skills and outside trainings | | ✓ | ✓ | ✓ |
+| Ask to change own profile (approved by an admin; an admin's own changes by the super admin) | | ✓ | ✓ | ✓ |
+| Approve or turn down profile changes | ✓ | own org's learners and trainers | | |
 
 Nobody, including the super admin, can see anyone's password.
 
@@ -102,6 +103,17 @@ If the super admin is locked out, the owner of the Google account runs **resetSu
 ### Profile fields
 
 First name, last name, phone, email, education (School, Graduate, Post Graduate), work skills, trainings completed (quizzes passed plus trainings done elsewhere), trainings assigned, completion status, state, district, board and role. Sign-in is by **email or mobile number** plus password, on the sign-in page for that kind of account.
+
+### Profile changes and training history
+
+Learners, trainers and admins can change any of their own profile fields under **Profile**, including name, mobile and email. The change is sent for approval and nothing changes until it is approved:
+
+- An admin approves or turns down changes from learners and trainers in their organization (**People > Profile changes to approve**, also flagged on the dashboard). A reason is required to turn one down, and the person sees it.
+- An admin's own changes are approved by the super admin (shown on the Overview, then **Open > People**). Nobody can approve their own change.
+- A new request replaces one that is still waiting, and the person can cancel it.
+- Approving a new email or mobile changes how that person signs in. The same email or mobile can't belong to two people.
+
+**Training history stays with the person, not the name.** Every completed training is linked to the person's account, so it stays on their record when their name changes. Each training shows the name it was earned under ("Earned as"), and earlier names are kept with the date they stopped being used. Learners see this under **My training history**; admins see it when they open a person. Every request, approved or not, stays on record (included when an admin downloads a person's data).
 
 ### Quiz file format (Excel)
 
@@ -135,7 +147,7 @@ The concept is a **skill passport**: every training a learner passes is stamped 
 
 ## 5. Security and privacy
 
-- **Encrypted in the Sheet:** names, phone numbers, emails, education, skills, state, district, board, role, follow-up notes, organization names and shortlists. They use XChaCha20-Poly1305 (via the audited `@noble` libraries), with a separate key per purpose derived from MASTER_KEY. Each value is tied to its row, so a value copied into another row does not decrypt.
+- **Encrypted in the Sheet:** names (including earlier names), phone numbers, emails, education, skills, state, district, board, role, profile change requests, follow-up notes, organization names and shortlists. They use XChaCha20-Poly1305 (via the audited `@noble` libraries), with a separate key per purpose derived from MASTER_KEY. Each value is tied to its row, so a value copied into another row does not decrypt.
 - **Readable in the Sheet** (needed for counting and filtering without decrypting everything): record IDs, organization IDs, access level, status, dates, scores, quiz titles and questions.
 - **Passwords** are stored only as slow, salted, peppered scrypt hashes. Sign-in tokens are stored only as hashes. Emails and phones are found by keyed hash, never stored in plain text.
 - **Organizations are walled off on the server:** every request is checked for sign-in, access level and organization. Admins cannot see or change another organization's data, even by guessing IDs (covered by automated tests).
